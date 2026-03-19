@@ -1,36 +1,48 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Subrec MVP
 
-## Getting Started
+Manual-entry subscription management MVP built with Next.js.
 
-First, run the development server:
+## What is included
+
+- Supabase-backed subscription storage with row-level security
+- tenant bootstrap for each new signed-up user
+- manual create, edit, and delete flow
+- dashboard metrics for monthly burn, annualized commitment, and renewals in the next 30 days
+- email/password authentication for workspace access
+
+## Run locally
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open `http://localhost:3000`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Create `.env.local` from `.env.example` and provide:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+NEXT_PUBLIC_SUPABASE_URL=...
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=...
+```
 
-## Learn More
+Then run the bootstrap SQL in `supabase/schema.sql` inside your Supabase project.
 
-To learn more about Next.js, take a look at the following resources:
+## First usable customer flow
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+1. Visit `/login`.
+2. Create an account with email and password.
+3. The `handle_new_user` trigger creates a tenant and owner membership automatically.
+4. Add subscriptions from the dashboard, then use search and status filters to inspect the ledger.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Troubleshooting
 
-## Deploy on Vercel
+- If the home page says Supabase is not configured, add `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` to `.env.local` and restart the server.
+- If sign-in works but the dashboard says workspace bootstrap is incomplete, run `supabase/schema.sql` and create a fresh account so the signup trigger can provision the tenant membership.
+- Auth redirects preserve the original destination via the `next` query parameter, so protected routes return to the requested page after login.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Product decisions in this slice
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Persistence now runs through Supabase so the MVP can validate with real user accounts and tenant isolation.
+- Currency is fixed to USD for now.
+- AI ingestion and assistant workflows should write into the same subscription shape before new tables or services are introduced.
