@@ -33,6 +33,7 @@ const historyStorageKey = "subrec-entry-history-v1";
 
 type HistoryField = "vendor" | "category" | "plan" | "paymentMethod";
 type HistoryCollections = Record<HistoryField, string[]>;
+type SpendView = "monthly" | "annual";
 type FormValues = {
   name: string;
   vendor: string;
@@ -224,13 +225,14 @@ export function SubscriptionDashboard({
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<SubscriptionStatus | "all">("all");
   const [formKey, setFormKey] = useState(0);
+  const [spendView, setSpendView] = useState<SpendView>("monthly");
 
   const historyOptions = useMemo(
     () => deriveHistoryFromSubscriptions(dashboard.subscriptions),
     [dashboard.subscriptions],
   );
   const renewalTone = dashboard.summary.renewingSoonCount > 0 ? "warning" : "muted";
-  const hasMixedCurrencies = dashboard.summary.summaryCurrency === null;
+  const hasMixedCurrencies = dashboard.summary.isEstimated;
   const highestMonthly = useMemo(
     () =>
       [...dashboard.subscriptions].sort(
@@ -238,6 +240,21 @@ export function SubscriptionDashboard({
       )[0] ?? null,
     [dashboard.subscriptions],
   );
+  const topCategory = dashboard.categoryBreakdown[0] ?? null;
+  const spendValue =
+    spendView === "monthly" ? dashboard.summary.monthlySpend : dashboard.summary.annualSpend;
+  const spendLabel = spendView === "monthly" ? "Monthly burn" : "Annualized commitment";
+  const spendHelper = hasMixedCurrencies
+    ? "Approx. USD based on static FX rates because the ledger mixes currencies."
+    : "USD total derived from the current ledger.";
+  const categoryValueLabel =
+    spendView === "monthly"
+      ? topCategory
+        ? formatCurrency(topCategory.monthlySpend, "USD")
+        : null
+      : topCategory
+        ? formatCurrency(topCategory.annualSpend, "USD")
+        : null;
   const filteredSubscriptions = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
 
@@ -330,36 +347,40 @@ export function SubscriptionDashboard({
                 about analytics when multiple currencies enter the system.
               </p>
 
+              <div className="mt-5 inline-flex rounded-full border border-white/12 bg-white/8 p-1">
+                {(["monthly", "annual"] as SpendView[]).map((view) => (
+                  <button
+                    key={view}
+                    type="button"
+                    onClick={() => setSpendView(view)}
+                    className={`rounded-full px-4 py-2 text-sm font-medium transition ${
+                      spendView === view
+                        ? "bg-white text-slate-900"
+                        : "text-white/68 hover:text-white"
+                    }`}
+                  >
+                    {view === "monthly" ? "Monthly" : "Annual"}
+                  </button>
+                ))}
+              </div>
+
               <div className="mt-6 grid gap-3">
                 <MetricTile
-                  label="Monthly burn"
+                  label={spendLabel}
                   value={
-                    dashboard.summary.monthlySpend !== null &&
-                    dashboard.summary.summaryCurrency
+                    spendValue !== null && dashboard.summary.summaryCurrency
                       ? formatCurrency(
-                          dashboard.summary.monthlySpend,
+                          spendValue,
                           dashboard.summary.summaryCurrency,
                         )
-                      : "Mixed currencies"
+                      : "No active spend"
                   }
-                  helper={
-                    hasMixedCurrencies
-                      ? "Cross-currency totals are hidden until FX conversion exists."
-                      : "Normalized to monthly spend."
-                  }
+                  helper={spendHelper}
                 />
                 <MetricTile
-                  label="Annualized commitment"
-                  value={
-                    dashboard.summary.annualSpend !== null &&
-                    dashboard.summary.summaryCurrency
-                      ? formatCurrency(
-                          dashboard.summary.annualSpend,
-                          dashboard.summary.summaryCurrency,
-                        )
-                      : "Needs FX"
-                  }
-                  helper="Same rule: only shown for one ledger currency."
+                  label="FX confidence"
+                  value={hasMixedCurrencies ? "Approx. USD" : "Exact USD"}
+                  helper="Mixed-currency ledgers use static rates; single-currency ledgers stay deterministic."
                 />
                 <MetricTile
                   label="Renewing in 30 days"
@@ -409,14 +430,35 @@ export function SubscriptionDashboard({
                 <CompactInsight
                   label="Top category"
                   value={
-                    dashboard.categoryBreakdown[0] && dashboard.summary.summaryCurrency
-                      ? `${dashboard.categoryBreakdown[0].category} at ${formatCurrency(
-                          dashboard.categoryBreakdown[0].monthlySpend,
-                          dashboard.summary.summaryCurrency,
-                        )}`
-                      : "Unavailable while the ledger mixes currencies."
+                    topCategory && categoryValueLabel
+                      ? `${topCategory.category} at ${categoryValueLabel} ${
+                          hasMixedCurrencies ? "approx. USD" : "USD"
+                        }`
+                      : "Add active subscriptions to surface the leading category."
                   }
                 />
+              </div>
+
+              <div className="mt-5 space-y-2">
+                {dashboard.categoryBreakdown.slice(0, 4).map((category) => {
+                  const amount =
+                    spendView === "monthly" ? category.monthlySpend : category.annualSpend;
+
+                  return (
+                    <div
+                      key={category.category}
+                      className="flex items-center justify-between rounded-[1.25rem] border border-border bg-white/85 px-4 py-3"
+                    >
+                      <span className="text-sm font-medium text-foreground">
+                        {category.category}
+                      </span>
+                      <span className="text-sm font-semibold text-foreground">
+                        {formatCurrency(amount, "USD")}
+                        {hasMixedCurrencies ? " approx." : ""}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </Panel>
 
@@ -547,7 +589,7 @@ export function SubscriptionDashboard({
                   <span>Status</span>
                   <span>Renewal</span>
                   <span>Billing</span>
-                  <span>Monthly equiv.</span>
+                  <span>{spendView === "monthly" ? "Monthly equiv." : "Annualized"}</span>
                   <span>Actions</span>
                 </div>
 
@@ -596,10 +638,9 @@ export function SubscriptionDashboard({
                           {subscription.billingCycle}
                         </div>
                         <div className="text-sm font-semibold text-foreground">
-                          {formatCurrency(
-                            subscription.monthlySpend,
-                            subscription.currency,
-                          )}
+                          {spendView === "monthly"
+                            ? formatCurrency(subscription.monthlySpend, subscription.currency)
+                            : formatCurrency(subscription.annualSpend, subscription.currency)}
                         </div>
                         <div className="flex items-center gap-3">
                           <button

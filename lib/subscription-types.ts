@@ -19,6 +19,8 @@ export type SubscriptionInput = {
 export type Subscription = SubscriptionInput & {
   id: string;
   monthlySpend: number;
+  monthlySpendUsd: number;
+  annualSpend: number;
 };
 
 export type DashboardData = {
@@ -38,11 +40,13 @@ export type DashboardData = {
     monthlySpend: number | null;
     annualSpend: number | null;
     summaryCurrency: string | null;
+    isEstimated: boolean;
     renewingSoonCount: number;
   };
   upcomingRenewals: Subscription[];
   categoryBreakdown: Array<{
     category: string;
     monthlySpend: number;
+    annualSpend: number;
   }>;
 };

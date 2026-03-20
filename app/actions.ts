@@ -22,8 +22,8 @@ function readField(formData: FormData, key: string) {
 function parseSubscriptionInput(formData: FormData): SubscriptionInput {
   const amount = Number(readField(formData, "amount"));
 
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw new Error("Amount must be a valid number greater than zero.");
+  if (!Number.isFinite(amount) || amount < 0) {
+    throw new Error("Amount must be a valid number zero or greater.");
   }
 
   const input: SubscriptionInput = {

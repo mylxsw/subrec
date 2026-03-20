@@ -4,6 +4,7 @@ import {
   Subscription,
   SubscriptionInput,
 } from "@/lib/subscription-types";
+import { convertToUsd } from "@/lib/fx-rates";
 import { requireTenantContext } from "@/lib/tenant";
 
 const cycleToMonthlyFactor: Record<BillingCycle, number> = {
@@ -39,9 +40,13 @@ function toMonthlySpend(amount: number, billingCycle: BillingCycle) {
 }
 
 function hydrateSubscription(subscription: SubscriptionInput & { id: string }): Subscription {
+  const monthlySpend = toMonthlySpend(subscription.amount, subscription.billingCycle);
+
   return {
     ...subscription,
-    monthlySpend: toMonthlySpend(subscription.amount, subscription.billingCycle),
+    monthlySpend,
+    monthlySpendUsd: convertToUsd(monthlySpend, subscription.currency),
+    annualSpend: normalizeAmount(monthlySpend * 12),
   };
 }
 
@@ -138,22 +143,23 @@ export async function getDashboardData(): Promise<DashboardData> {
         .map((subscription) => subscription.currency),
     ),
   ];
-  const summaryCurrency = activeCurrencies.length === 1 ? activeCurrencies[0] : null;
-  const monthlySpend = summaryCurrency
+  const billableSubscriptions = subscriptions.filter(
+    (subscription) => subscription.status !== "cancelled",
+  );
+  const isEstimated = activeCurrencies.length > 1;
+  const summaryCurrency = billableSubscriptions.length > 0 ? "USD" : null;
+  const monthlySpend = billableSubscriptions.length
     ? normalizeAmount(
-        subscriptions
-          .filter((subscription) => subscription.status !== "cancelled")
-          .reduce((total, subscription) => total + subscription.monthlySpend, 0),
+        billableSubscriptions.reduce(
+          (total, subscription) => total + subscription.monthlySpendUsd,
+          0,
+        ),
       )
     : null;
   const annualSpend = monthlySpend === null ? null : normalizeAmount(monthlySpend * 12);
   const categoryMap = new Map<string, number>();
 
-  for (const subscription of subscriptions) {
-    if (!summaryCurrency) {
-      break;
-    }
-
+  for (const subscription of billableSubscriptions) {
     if (subscription.status === "cancelled") {
       continue;
     }
@@ -161,7 +167,7 @@ export async function getDashboardData(): Promise<DashboardData> {
     categoryMap.set(
       subscription.category,
       normalizeAmount(
-        (categoryMap.get(subscription.category) ?? 0) + subscription.monthlySpend,
+        (categoryMap.get(subscription.category) ?? 0) + subscription.monthlySpendUsd,
       ),
     );
   }
@@ -170,6 +176,7 @@ export async function getDashboardData(): Promise<DashboardData> {
     .map(([category, monthly]) => ({
       category,
       monthlySpend: normalizeAmount(monthly),
+      annualSpend: normalizeAmount(monthly * 12),
     }))
     .sort((left, right) => right.monthlySpend - left.monthlySpend);
 
@@ -187,6 +194,7 @@ export async function getDashboardData(): Promise<DashboardData> {
       monthlySpend,
       annualSpend,
       summaryCurrency,
+      isEstimated,
       renewingSoonCount: upcomingRenewals.length,
     },
     upcomingRenewals,
