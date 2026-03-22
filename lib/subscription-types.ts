@@ -1,4 +1,9 @@
-export type BillingCycle = "monthly" | "yearly" | "quarterly" | "weekly";
+export type BillingCycle =
+  | "monthly"
+  | "yearly"
+  | "quarterly"
+  | "weekly"
+  | "one_time";
 export type SubscriptionStatus = "active" | "trial" | "paused" | "cancelled";
 
 export type SubscriptionInput = {
@@ -7,9 +12,10 @@ export type SubscriptionInput = {
   category: string;
   plan: string;
   amount: number;
+  balance: number | null;
   currency: string;
   billingCycle: BillingCycle;
-  renewalDate: string;
+  renewalDate: string | null;
   startDate: string;
   status: SubscriptionStatus;
   paymentMethod: string;
@@ -39,6 +45,7 @@ export type DashboardData = {
     pausedCount: number;
     monthlySpend: number | null;
     annualSpend: number | null;
+    oneTimeSpend: number | null;
     summaryCurrency: string | null;
     isEstimated: boolean;
     renewingSoonCount: number;

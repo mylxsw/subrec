@@ -28,16 +28,30 @@ create table if not exists public.subscriptions (
   plan text not null,
   amount numeric(12, 2) not null,
   currency text not null default 'USD',
-  billing_cycle text not null check (billing_cycle in ('monthly', 'yearly', 'quarterly', 'weekly')),
-  renewal_date date not null,
+  billing_cycle text not null check (billing_cycle in ('monthly', 'yearly', 'quarterly', 'weekly', 'one_time')),
+  renewal_date date,
   start_date date not null,
   status text not null check (status in ('active', 'trial', 'paused', 'cancelled')),
   payment_method text not null,
   notes text not null default '',
+  balance numeric(12, 2),
   created_by uuid references auth.users (id) on delete set null,
   created_at timestamptz not null default timezone('utc', now()),
   updated_at timestamptz not null default timezone('utc', now())
 );
+
+alter table public.subscriptions
+  add column if not exists balance numeric(12, 2);
+
+alter table public.subscriptions
+  alter column renewal_date drop not null;
+
+alter table public.subscriptions
+  drop constraint if exists subscriptions_billing_cycle_check;
+
+alter table public.subscriptions
+  add constraint subscriptions_billing_cycle_check
+  check (billing_cycle in ('monthly', 'yearly', 'quarterly', 'weekly', 'one_time'));
 
 alter table public.subscriptions
   drop constraint if exists subscriptions_amount_check;
@@ -47,6 +61,13 @@ alter table public.subscriptions
 
 alter table public.subscriptions
   add constraint subscriptions_amount_nonnegative_check check (amount >= 0);
+
+alter table public.subscriptions
+  drop constraint if exists subscriptions_balance_nonnegative_check;
+
+alter table public.subscriptions
+  add constraint subscriptions_balance_nonnegative_check
+  check (balance is null or balance >= 0);
 
 create index if not exists tenant_memberships_user_id_idx on public.tenant_memberships (user_id);
 create index if not exists subscriptions_tenant_id_idx on public.subscriptions (tenant_id);

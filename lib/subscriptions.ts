@@ -5,13 +5,15 @@ import {
   SubscriptionInput,
 } from "@/lib/subscription-types";
 import { convertToUsd } from "@/lib/fx-rates";
-import { requireTenantContext } from "@/lib/tenant";
+import { requireTenantContext, type TenantContext } from "@/lib/tenant";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 const cycleToMonthlyFactor: Record<BillingCycle, number> = {
   monthly: 1,
   quarterly: 1 / 3,
   yearly: 1 / 12,
   weekly: 52 / 12,
+  one_time: 0,
 };
 
 type SubscriptionRow = {
@@ -22,13 +24,28 @@ type SubscriptionRow = {
   category: string;
   plan: string;
   amount: number | string;
+  balance: number | string | null;
   currency: string;
   billing_cycle: BillingCycle;
-  renewal_date: string;
+  renewal_date: string | null;
   start_date: string;
   status: Subscription["status"];
   payment_method: string;
   notes: string | null;
+};
+
+export type SubscriptionAccessContext = {
+  supabase: SupabaseClient;
+  tenant: {
+    id: string;
+    name: string;
+    slug: string | null;
+  };
+  user: {
+    id: string;
+    email: string;
+  };
+  createdByUserId: string | null;
 };
 
 function normalizeAmount(amount: number) {
@@ -40,7 +57,10 @@ function toMonthlySpend(amount: number, billingCycle: BillingCycle) {
 }
 
 function hydrateSubscription(subscription: SubscriptionInput & { id: string }): Subscription {
-  const monthlySpend = toMonthlySpend(subscription.amount, subscription.billingCycle);
+  const monthlySpend =
+    subscription.billingCycle === "one_time"
+      ? 0
+      : toMonthlySpend(subscription.amount, subscription.billingCycle);
 
   return {
     ...subscription,
@@ -58,6 +78,7 @@ function mapRowToSubscription(row: SubscriptionRow): Subscription {
     category: row.category,
     plan: row.plan,
     amount: Number(row.amount),
+    balance: row.balance === null ? null : Number(row.balance),
     currency: row.currency,
     billingCycle: row.billing_cycle,
     renewalDate: row.renewal_date,
@@ -75,6 +96,7 @@ function toRowInput(input: SubscriptionInput) {
     category: input.category,
     plan: input.plan,
     amount: normalizeAmount(input.amount),
+    balance: input.balance === null ? null : normalizeAmount(input.balance),
     currency: input.currency,
     billing_cycle: input.billingCycle,
     renewal_date: input.renewalDate,
@@ -85,24 +107,52 @@ function toRowInput(input: SubscriptionInput) {
   };
 }
 
-async function readSubscriptions() {
-  const context = await requireTenantContext();
-  const { supabase, tenant } = context;
-  const { data, error } = await supabase
+function toSubscriptionAccessContext(context: TenantContext): SubscriptionAccessContext {
+  return {
+    supabase: context.supabase,
+    tenant: context.tenant,
+    user: context.user,
+    createdByUserId: context.user.id,
+  };
+}
+
+export async function listSubscriptionsForContext(
+  context: SubscriptionAccessContext,
+): Promise<Subscription[]> {
+  const { data, error } = await context.supabase
     .from("subscriptions")
     .select("*")
-    .eq("tenant_id", tenant.id)
-    .order("renewal_date", { ascending: true });
+    .eq("tenant_id", context.tenant.id)
+    .order("renewal_date", { ascending: true, nullsFirst: false });
 
   if (error) {
     throw new Error(`Failed to load subscriptions: ${error.message}`);
   }
 
-  return {
-    context,
-    tenant,
-    subscriptions: ((data ?? []) as SubscriptionRow[]).map(mapRowToSubscription),
-  };
+  return ((data ?? []) as SubscriptionRow[]).map(mapRowToSubscription);
+}
+
+export async function listSubscriptions() {
+  const context = await requireTenantContext();
+  return listSubscriptionsForContext(toSubscriptionAccessContext(context));
+}
+
+export async function getSubscriptionForContext(
+  context: SubscriptionAccessContext,
+  id: string,
+): Promise<Subscription | null> {
+  const { data, error } = await context.supabase
+    .from("subscriptions")
+    .select("*")
+    .eq("id", id)
+    .eq("tenant_id", context.tenant.id)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to load subscription: ${error.message}`);
+  }
+
+  return data ? mapRowToSubscription(data as SubscriptionRow) : null;
 }
 
 function parseDate(value: string) {
@@ -114,9 +164,10 @@ function diffInDays(from: Date, to: Date) {
   return Math.ceil((to.getTime() - from.getTime()) / day);
 }
 
-export async function getDashboardData(): Promise<DashboardData> {
-  const { context, tenant, subscriptions } = await readSubscriptions();
-
+export async function getDashboardDataForContext(
+  context: SubscriptionAccessContext,
+): Promise<DashboardData> {
+  const subscriptions = await listSubscriptionsForContext(context);
   const today = new Date();
   const activeSubscriptions = subscriptions.filter(
     (subscription) => subscription.status === "active",
@@ -128,7 +179,11 @@ export async function getDashboardData(): Promise<DashboardData> {
     (subscription) => subscription.status === "paused",
   );
   const upcomingRenewals = subscriptions.filter((subscription) => {
-    if (subscription.status === "cancelled") {
+    if (subscription.status === "cancelled" || subscription.billingCycle === "one_time") {
+      return false;
+    }
+
+    if (!subscription.renewalDate) {
       return false;
     }
 
@@ -136,30 +191,43 @@ export async function getDashboardData(): Promise<DashboardData> {
     return days >= 0 && days <= 30;
   });
 
+  const recurringSubscriptions = subscriptions.filter(
+    (subscription) =>
+      subscription.status !== "cancelled" && subscription.billingCycle !== "one_time",
+  );
+  const oneTimeSubscriptions = subscriptions.filter(
+    (subscription) =>
+      subscription.status !== "cancelled" && subscription.billingCycle === "one_time",
+  );
   const activeCurrencies = [
     ...new Set(
-      subscriptions
-        .filter((subscription) => subscription.status !== "cancelled")
-        .map((subscription) => subscription.currency),
+      recurringSubscriptions.map((subscription) => subscription.currency),
     ),
   ];
-  const billableSubscriptions = subscriptions.filter(
-    (subscription) => subscription.status !== "cancelled",
-  );
   const isEstimated = activeCurrencies.length > 1;
-  const summaryCurrency = billableSubscriptions.length > 0 ? "USD" : null;
-  const monthlySpend = billableSubscriptions.length
+  const summaryCurrency =
+    recurringSubscriptions.length > 0 || oneTimeSubscriptions.length > 0 ? "USD" : null;
+  const monthlySpend = recurringSubscriptions.length
     ? normalizeAmount(
-        billableSubscriptions.reduce(
+        recurringSubscriptions.reduce(
           (total, subscription) => total + subscription.monthlySpendUsd,
           0,
         ),
       )
     : null;
   const annualSpend = monthlySpend === null ? null : normalizeAmount(monthlySpend * 12);
+  const oneTimeSpend = oneTimeSubscriptions.length
+    ? normalizeAmount(
+        oneTimeSubscriptions.reduce(
+          (total, subscription) =>
+            total + convertToUsd(subscription.amount, subscription.currency),
+          0,
+        ),
+      )
+    : null;
   const categoryMap = new Map<string, number>();
 
-  for (const subscription of billableSubscriptions) {
+  for (const subscription of recurringSubscriptions) {
     if (subscription.status === "cancelled") {
       continue;
     }
@@ -182,8 +250,8 @@ export async function getDashboardData(): Promise<DashboardData> {
 
   return {
     tenant: {
-      id: tenant.id,
-      name: tenant.name,
+      id: context.tenant.id,
+      name: context.tenant.name,
     },
     user: context.user,
     subscriptions,
@@ -193,6 +261,7 @@ export async function getDashboardData(): Promise<DashboardData> {
       pausedCount: pausedSubscriptions.length,
       monthlySpend,
       annualSpend,
+      oneTimeSpend,
       summaryCurrency,
       isEstimated,
       renewingSoonCount: upcomingRenewals.length,
@@ -202,49 +271,91 @@ export async function getDashboardData(): Promise<DashboardData> {
   };
 }
 
-export async function createSubscription(input: SubscriptionInput) {
-  const { supabase, tenant, user } = await requireTenantContext();
-  const { error } = await supabase.from("subscriptions").insert({
-    tenant_id: tenant.id,
-    created_by: user.id,
+export async function getDashboardData(): Promise<DashboardData> {
+  const context = await requireTenantContext();
+  return getDashboardDataForContext(toSubscriptionAccessContext(context));
+}
+
+export async function createSubscriptionForContext(
+  context: SubscriptionAccessContext,
+  input: SubscriptionInput,
+) {
+  const payload = {
+    tenant_id: context.tenant.id,
     ...toRowInput(input),
-  });
+    ...(context.createdByUserId ? { created_by: context.createdByUserId } : {}),
+  };
+  const { data, error } = await context.supabase
+    .from("subscriptions")
+    .insert(payload)
+    .select("*")
+    .single();
 
   if (error) {
     throw new Error(`Failed to create subscription: ${error.message}`);
   }
+
+  return mapRowToSubscription(data as SubscriptionRow);
 }
 
-export async function updateSubscription(id: string, input: SubscriptionInput) {
-  const { supabase, tenant } = await requireTenantContext();
-  const { error, count } = await supabase
+export async function createSubscription(input: SubscriptionInput) {
+  const context = await requireTenantContext();
+  return createSubscriptionForContext(toSubscriptionAccessContext(context), input);
+}
+
+export async function updateSubscriptionForContext(
+  context: SubscriptionAccessContext,
+  id: string,
+  input: SubscriptionInput,
+) {
+  const { data, error, count } = await context.supabase
     .from("subscriptions")
     .update(toRowInput(input), { count: "exact" })
+    .select("*")
     .eq("id", id)
-    .eq("tenant_id", tenant.id);
+    .eq("tenant_id", context.tenant.id)
+    .maybeSingle();
 
   if (error) {
     throw new Error(`Failed to update subscription: ${error.message}`);
   }
 
-  if (!count) {
+  if (!count || !data) {
     throw new Error(`Subscription ${id} was not found.`);
   }
+
+  return mapRowToSubscription(data as SubscriptionRow);
 }
 
-export async function deleteSubscription(id: string) {
-  const { supabase, tenant } = await requireTenantContext();
-  const { error, count } = await supabase
+export async function updateSubscription(id: string, input: SubscriptionInput) {
+  const context = await requireTenantContext();
+  return updateSubscriptionForContext(toSubscriptionAccessContext(context), id, input);
+}
+
+export async function deleteSubscriptionForContext(
+  context: SubscriptionAccessContext,
+  id: string,
+) {
+  const { data, error, count } = await context.supabase
     .from("subscriptions")
     .delete({ count: "exact" })
+    .select("*")
     .eq("id", id)
-    .eq("tenant_id", tenant.id);
+    .eq("tenant_id", context.tenant.id)
+    .maybeSingle();
 
   if (error) {
     throw new Error(`Failed to delete subscription: ${error.message}`);
   }
 
-  if (!count) {
+  if (!count || !data) {
     throw new Error(`Subscription ${id} was not found.`);
   }
+
+  return mapRowToSubscription(data as SubscriptionRow);
+}
+
+export async function deleteSubscription(id: string) {
+  const context = await requireTenantContext();
+  return deleteSubscriptionForContext(toSubscriptionAccessContext(context), id);
 }

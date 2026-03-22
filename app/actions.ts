@@ -21,9 +21,22 @@ function readField(formData: FormData, key: string) {
 
 function parseSubscriptionInput(formData: FormData): SubscriptionInput {
   const amount = Number(readField(formData, "amount"));
+  const balanceValue = readField(formData, "balance");
+  const billingCycle = readField(formData, "billingCycle") as BillingCycle;
 
   if (!Number.isFinite(amount) || amount < 0) {
     throw new Error("Amount must be a valid number zero or greater.");
+  }
+
+  const balance =
+    balanceValue === ""
+      ? null
+      : Number.isFinite(Number(balanceValue))
+        ? Number(balanceValue)
+        : Number.NaN;
+
+  if (balance !== null && (!Number.isFinite(balance) || balance < 0)) {
+    throw new Error("Balance must be a valid number zero or greater.");
   }
 
   const input: SubscriptionInput = {
@@ -32,9 +45,11 @@ function parseSubscriptionInput(formData: FormData): SubscriptionInput {
     category: readField(formData, "category"),
     plan: readField(formData, "plan"),
     amount,
+    balance,
     currency: readField(formData, "currency") || "USD",
-    billingCycle: readField(formData, "billingCycle") as BillingCycle,
-    renewalDate: readField(formData, "renewalDate"),
+    billingCycle,
+    renewalDate:
+      billingCycle === "one_time" ? null : readField(formData, "renewalDate"),
     startDate: readField(formData, "startDate"),
     status: readField(formData, "status") as SubscriptionStatus,
     paymentMethod: readField(formData, "paymentMethod"),
@@ -48,7 +63,6 @@ function parseSubscriptionInput(formData: FormData): SubscriptionInput {
     "plan",
     "currency",
     "billingCycle",
-    "renewalDate",
     "startDate",
     "status",
     "paymentMethod",
@@ -58,6 +72,10 @@ function parseSubscriptionInput(formData: FormData): SubscriptionInput {
     if (!input[field]) {
       throw new Error(`Missing required field: ${field}`);
     }
+  }
+
+  if (input.billingCycle !== "one_time" && !input.renewalDate) {
+    throw new Error("Missing required field: renewalDate");
   }
 
   return input;

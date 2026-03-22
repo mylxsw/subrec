@@ -7,7 +7,11 @@ import {
   upsertSubscriptionAction,
 } from "@/app/actions";
 import { ActionState, idleActionState } from "@/lib/action-state";
-import { formatCurrency, formatDate } from "@/lib/subscription-format";
+import {
+  formatBillingCycle,
+  formatCurrency,
+  formatDate,
+} from "@/lib/subscription-format";
 import {
   BillingCycle,
   DashboardData,
@@ -16,7 +20,13 @@ import {
 } from "@/lib/subscription-types";
 import { SubmitButton } from "./submit-button";
 
-const billingCycles: BillingCycle[] = ["monthly", "yearly", "quarterly", "weekly"];
+const billingCycles: BillingCycle[] = [
+  "monthly",
+  "yearly",
+  "quarterly",
+  "weekly",
+  "one_time",
+];
 const statuses: SubscriptionStatus[] = ["active", "trial", "paused", "cancelled"];
 const currencyOptions = [
   { code: "USD", label: "US Dollar" },
@@ -34,12 +44,14 @@ const historyStorageKey = "subrec-entry-history-v1";
 type HistoryField = "vendor" | "category" | "plan" | "paymentMethod";
 type HistoryCollections = Record<HistoryField, string[]>;
 type SpendView = "monthly" | "annual";
+type PaymentTypeTab = "subscriptions" | "one_time";
 type FormValues = {
   name: string;
   vendor: string;
   category: string;
   plan: string;
   amount: string;
+  balance: string;
   currency: string;
   billingCycle: BillingCycle;
   renewalDate: string;
@@ -64,6 +76,7 @@ function createInitialFormValues(selected: Subscription | null): FormValues {
     category: selected?.category ?? "",
     plan: selected?.plan ?? "",
     amount: selected ? String(selected.amount) : "",
+    balance: selected?.balance === null || selected?.balance === undefined ? "" : String(selected.balance),
     currency: selected?.currency ?? "USD",
     billingCycle: selected?.billingCycle ?? "monthly",
     renewalDate: selected?.renewalDate ?? today,
@@ -72,6 +85,14 @@ function createInitialFormValues(selected: Subscription | null): FormValues {
     paymentMethod: selected?.paymentMethod ?? "",
     notes: selected?.notes ?? "",
   };
+}
+
+function isOneTimeBillingCycle(billingCycle: BillingCycle) {
+  return billingCycle === "one_time";
+}
+
+function billingCycleLabel(billingCycle: BillingCycle) {
+  return billingCycle === "one_time" ? "一次性 / One-time" : formatBillingCycle(billingCycle);
 }
 
 function emptyHistory(): HistoryCollections {
@@ -226,6 +247,8 @@ export function SubscriptionDashboard({
   const [statusFilter, setStatusFilter] = useState<SubscriptionStatus | "all">("all");
   const [formKey, setFormKey] = useState(0);
   const [spendView, setSpendView] = useState<SpendView>("monthly");
+  const [paymentTypeTab, setPaymentTypeTab] =
+    useState<PaymentTypeTab>("subscriptions");
 
   const historyOptions = useMemo(
     () => deriveHistoryFromSubscriptions(dashboard.subscriptions),
@@ -247,6 +270,12 @@ export function SubscriptionDashboard({
   const spendHelper = hasMixedCurrencies
     ? "Approx. USD based on static FX rates because the ledger mixes currencies."
     : "USD total derived from the current ledger.";
+  const oneTimeHelper =
+    dashboard.summary.oneTimeSpend === null
+      ? "No one-time charges recorded."
+      : hasMixedCurrencies
+        ? "Approx. USD captured separately from recurring totals."
+        : "Captured separately from recurring totals.";
   const categoryValueLabel =
     spendView === "monthly"
       ? topCategory
@@ -276,19 +305,37 @@ export function SubscriptionDashboard({
       ].some((value) => value.toLowerCase().includes(normalizedQuery));
     });
   }, [dashboard.subscriptions, query, statusFilter]);
+  const filteredLedgerSubscriptions = useMemo(
+    () =>
+      filteredSubscriptions.filter((subscription) =>
+        paymentTypeTab === "subscriptions"
+          ? subscription.billingCycle !== "one_time"
+          : subscription.billingCycle === "one_time",
+      ),
+    [filteredSubscriptions, paymentTypeTab],
+  );
   const filteredRenewals = useMemo(() => {
     const renewalIds = new Set(dashboard.upcomingRenewals.map((item) => item.id));
     return filteredSubscriptions.filter((subscription) => renewalIds.has(subscription.id));
   }, [dashboard.upcomingRenewals, filteredSubscriptions]);
+  const tabSubscriptions = useMemo(
+    () =>
+      dashboard.subscriptions.filter((subscription) =>
+        paymentTypeTab === "subscriptions"
+          ? subscription.billingCycle !== "one_time"
+          : subscription.billingCycle === "one_time",
+      ),
+    [dashboard.subscriptions, paymentTypeTab],
+  );
   const statusCounts = useMemo(
     () =>
       statuses.reduce<Record<SubscriptionStatus, number>>((counts, status) => {
-        counts[status] = dashboard.subscriptions.filter(
+        counts[status] = tabSubscriptions.filter(
           (subscription) => subscription.status === status,
         ).length;
         return counts;
       }, {} as Record<SubscriptionStatus, number>),
-    [dashboard.subscriptions],
+    [tabSubscriptions],
   );
 
   function handleSaved(result: ActionState) {
@@ -386,6 +433,19 @@ export function SubscriptionDashboard({
                   label="Renewing in 30 days"
                   value={String(dashboard.summary.renewingSoonCount)}
                   helper="Immediate review queue."
+                />
+                <MetricTile
+                  label="One-time charges"
+                  value={
+                    dashboard.summary.oneTimeSpend !== null &&
+                    dashboard.summary.summaryCurrency
+                      ? formatCurrency(
+                          dashboard.summary.oneTimeSpend,
+                          dashboard.summary.summaryCurrency,
+                        )
+                      : "No one-time spend"
+                  }
+                  helper={oneTimeHelper}
                 />
               </div>
             </Panel>
@@ -486,11 +546,16 @@ export function SubscriptionDashboard({
                     >
                       <p className="font-semibold text-foreground">{subscription.name}</p>
                       <p className="mt-1 text-sm text-muted">
-                        {subscription.vendor} · {formatDate(subscription.renewalDate)}
+                        {subscription.vendor}
+                        {subscription.renewalDate
+                          ? ` · ${formatDate(subscription.renewalDate)}`
+                          : ""}
                       </p>
                       <p className="mt-2 text-sm font-medium text-foreground">
-                        {formatCurrency(subscription.amount, subscription.currency)} /{" "}
-                        {subscription.billingCycle}
+                        {formatCurrency(subscription.amount, subscription.currency)}{" "}
+                        {subscription.billingCycle === "one_time"
+                          ? "one-time"
+                          : `/ ${formatBillingCycle(subscription.billingCycle)}`}
                       </p>
                     </div>
                   ))
@@ -511,7 +576,7 @@ export function SubscriptionDashboard({
                   </h2>
                   <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">
                     Vendor, category, plan, and payment method learn from prior entries.
-                    Start and renewal dates default to today for faster capture.
+                    Start dates default to today; renewal is optional for one-time charges.
                   </p>
                 </div>
 
@@ -546,16 +611,47 @@ export function SubscriptionDashboard({
                     Ledger
                   </p>
                   <h2 className="mt-2 text-3xl font-semibold tracking-tight text-foreground">
-                    Subscription records
+                    {paymentTypeTab === "subscriptions"
+                      ? "Subscription records"
+                      : "One-time payment history"}
                   </h2>
                   <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">
-                    This is the source of truth for future OCR capture, AI chat, and
-                    reporting.
+                    {paymentTypeTab === "subscriptions"
+                      ? "This is the source of truth for future OCR capture, AI chat, and reporting."
+                      : "Historical one-time charges stay separate from recurring analytics while remaining searchable."}
                   </p>
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <InputShell label="Search subscriptions">
+                  <div className="sm:col-span-2">
+                    <div className="inline-flex rounded-full border border-border bg-[#f1ece2] p-1">
+                      {([
+                        ["subscriptions", "订阅"],
+                        ["one_time", "一次性付款"],
+                      ] as const).map(([tab, label]) => (
+                        <button
+                          key={tab}
+                          type="button"
+                          onClick={() => setPaymentTypeTab(tab)}
+                          className={`rounded-full px-4 py-2 text-sm font-medium transition ${
+                            paymentTypeTab === tab
+                              ? "bg-white text-slate-900 shadow-[0_8px_24px_rgba(15,23,42,0.08)]"
+                              : "text-slate-600 hover:text-slate-900"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <InputShell
+                    label={
+                      paymentTypeTab === "subscriptions"
+                        ? "Search subscriptions"
+                        : "Search one-time payments"
+                    }
+                  >
                     <input
                       value={query}
                       onChange={(event) => setQuery(event.target.value)}
@@ -584,29 +680,50 @@ export function SubscriptionDashboard({
               </div>
 
               <div className="mt-5 min-h-0 overflow-hidden rounded-[1.6rem] border border-border">
-                <div className="hidden grid-cols-[1.8fr_0.9fr_0.9fr_1fr_1fr_0.7fr] gap-4 bg-[#182033] px-5 py-4 text-xs font-semibold uppercase tracking-[0.2em] text-white/72 xl:grid">
-                  <span>Subscription</span>
-                  <span>Status</span>
-                  <span>Renewal</span>
-                  <span>Billing</span>
-                  <span>{spendView === "monthly" ? "Monthly equiv." : "Annualized"}</span>
-                  <span>Actions</span>
-                </div>
+                {paymentTypeTab === "subscriptions" ? (
+                  <div className="hidden grid-cols-[1.8fr_0.9fr_0.9fr_1fr_1fr_0.7fr] gap-4 bg-[#182033] px-5 py-4 text-xs font-semibold uppercase tracking-[0.2em] text-white/72 xl:grid">
+                    <span>Subscription</span>
+                    <span>Status</span>
+                    <span>Renewal</span>
+                    <span>Billing</span>
+                    <span>{spendView === "monthly" ? "Monthly equiv." : "Annualized"}</span>
+                    <span>Actions</span>
+                  </div>
+                ) : (
+                  <div className="hidden grid-cols-[1.8fr_0.9fr_0.9fr_1fr_1fr_0.7fr] gap-4 bg-[#182033] px-5 py-4 text-xs font-semibold uppercase tracking-[0.2em] text-white/72 xl:grid">
+                    <span>Payment</span>
+                    <span>Status</span>
+                    <span>Paid at</span>
+                    <span>Amount</span>
+                    <span>Balance</span>
+                    <span>Actions</span>
+                  </div>
+                )}
 
                 <div className="divide-y divide-border bg-white/88">
                   {dashboard.subscriptions.length === 0 ? (
                     <div className="p-6">
                       <EmptyState text="No subscriptions yet. Use the intake form to create the first record." />
                     </div>
-                  ) : filteredSubscriptions.length === 0 ? (
+                  ) : filteredLedgerSubscriptions.length === 0 ? (
                     <div className="p-6">
-                      <EmptyState text="No subscriptions match the current search and status filters." />
+                      <EmptyState
+                        text={
+                          paymentTypeTab === "subscriptions"
+                            ? "No subscriptions match the current search and status filters."
+                            : "No one-time payments match the current search and status filters."
+                        }
+                      />
                     </div>
                   ) : (
-                    filteredSubscriptions.map((subscription) => (
+                    filteredLedgerSubscriptions.map((subscription) => (
                       <div
                         key={subscription.id}
-                        className="grid gap-4 px-5 py-5 xl:grid-cols-[1.8fr_0.9fr_0.9fr_1fr_1fr_0.7fr] xl:items-center"
+                        className={`grid gap-4 px-5 py-5 xl:items-center ${
+                          paymentTypeTab === "subscriptions"
+                            ? "xl:grid-cols-[1.8fr_0.9fr_0.9fr_1fr_1fr_0.7fr]"
+                            : "xl:grid-cols-[1.8fr_0.9fr_0.9fr_1fr_1fr_0.7fr]"
+                        }`}
                       >
                         <div>
                           <p className="font-semibold text-foreground">{subscription.name}</p>
@@ -617,6 +734,17 @@ export function SubscriptionDashboard({
                           <p className="mt-2 text-xs uppercase tracking-[0.18em] text-muted">
                             {subscription.category}
                           </p>
+                          {subscription.billingCycle === "one_time" ? (
+                            <div className="mt-2">
+                              <Pill label="One-time" tone="warning" />
+                            </div>
+                          ) : null}
+                          {subscription.balance !== null ? (
+                            <p className="mt-2 text-sm text-muted">
+                              Balance:{" "}
+                              {formatCurrency(subscription.balance, subscription.currency)}
+                            </p>
+                          ) : null}
                         </div>
                         <div>
                           <Pill
@@ -630,18 +758,47 @@ export function SubscriptionDashboard({
                             }
                           />
                         </div>
-                        <div className="text-sm text-foreground">
-                          {formatDate(subscription.renewalDate)}
-                        </div>
-                        <div className="text-sm text-foreground">
-                          {formatCurrency(subscription.amount, subscription.currency)} /{" "}
-                          {subscription.billingCycle}
-                        </div>
-                        <div className="text-sm font-semibold text-foreground">
-                          {spendView === "monthly"
-                            ? formatCurrency(subscription.monthlySpend, subscription.currency)
-                            : formatCurrency(subscription.annualSpend, subscription.currency)}
-                        </div>
+                        {paymentTypeTab === "subscriptions" ? (
+                          <>
+                            <div className="text-sm text-foreground">
+                              {subscription.renewalDate
+                                ? formatDate(subscription.renewalDate)
+                                : "No renewal"}
+                            </div>
+                            <div className="text-sm text-foreground">
+                              {formatCurrency(subscription.amount, subscription.currency)}{" "}
+                              / {formatBillingCycle(subscription.billingCycle)}
+                            </div>
+                            <div className="text-sm font-semibold text-foreground">
+                              {spendView === "monthly"
+                                ? formatCurrency(
+                                    subscription.monthlySpend,
+                                    subscription.currency,
+                                  )
+                                : formatCurrency(
+                                    subscription.annualSpend,
+                                    subscription.currency,
+                                  )}
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="text-sm text-foreground">
+                              {formatDate(subscription.startDate)}
+                            </div>
+                            <div className="text-sm font-medium text-foreground">
+                              {formatCurrency(subscription.amount, subscription.currency)}
+                            </div>
+                            <div className="text-sm text-foreground">
+                              {subscription.balance !== null
+                                ? formatCurrency(
+                                    subscription.balance,
+                                    subscription.currency,
+                                  )
+                                : "No balance"}
+                            </div>
+                          </>
+                        )}
                         <div className="flex items-center gap-3">
                           <button
                             type="button"
@@ -798,6 +955,24 @@ function SubscriptionForm({
           </p>
         </InputShell>
 
+        {isOneTimeBillingCycle(formValues.billingCycle) ? (
+          <InputShell
+            label="Remaining balance"
+            description="Optional for prepaid or partially consumed one-time charges."
+          >
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              name="balance"
+              value={formValues.balance}
+              onChange={(event) => updateField("balance", event.target.value)}
+              className="rounded-2xl border border-border bg-white/86 px-4 py-3 outline-none transition focus:border-accent"
+              placeholder="120"
+            />
+          </InputShell>
+        ) : null}
+
         <InputShell label="Billing cycle">
           <select
             required
@@ -810,22 +985,24 @@ function SubscriptionForm({
           >
             {billingCycles.map((billingCycle) => (
               <option key={billingCycle} value={billingCycle}>
-                {billingCycle}
+                {billingCycleLabel(billingCycle)}
               </option>
             ))}
           </select>
         </InputShell>
 
-        <InputShell label="Renewal date">
-          <input
-            required
-            type="date"
-            name="renewalDate"
-            value={formValues.renewalDate}
-            onChange={(event) => updateField("renewalDate", event.target.value)}
-            className="rounded-2xl border border-border bg-white/86 px-4 py-3 outline-none transition focus:border-accent"
-          />
-        </InputShell>
+        {isOneTimeBillingCycle(formValues.billingCycle) ? null : (
+          <InputShell label="Renewal date">
+            <input
+              required
+              type="date"
+              name="renewalDate"
+              value={formValues.renewalDate}
+              onChange={(event) => updateField("renewalDate", event.target.value)}
+              className="rounded-2xl border border-border bg-white/86 px-4 py-3 outline-none transition focus:border-accent"
+            />
+          </InputShell>
+        )}
 
         <InputShell label="Start date">
           <input

@@ -24,9 +24,48 @@ Create `.env.local` from `.env.example` and provide:
 ```bash
 NEXT_PUBLIC_SUPABASE_URL=...
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=...
+SUPABASE_SERVICE_ROLE_KEY=...
+MCP_API_KEY=...
+MCP_TENANT_ID=...
 ```
 
 Then run the bootstrap SQL in `supabase/schema.sql` inside your Supabase project.
+
+## MCP HTTP endpoint
+
+This slice exposes an MCP server at `/api/mcp` with six tools:
+
+- `list_subscriptions`
+- `get_subscription`
+- `create_subscription`
+- `update_subscription`
+- `delete_subscription`
+- `get_dashboard`
+
+Authentication is `Authorization: Bearer $MCP_API_KEY`. For the MVP, the MCP endpoint is pinned to a single tenant via `MCP_TENANT_ID`, so every MCP read/write stays scoped to that tenant. The route uses the Supabase service-role key server-side and applies the tenant filter explicitly on every query.
+
+Example local config:
+
+```json
+{
+  "mcpServers": {
+    "subrec": {
+      "transport": {
+        "type": "streamable-http",
+        "url": "http://127.0.0.1:3000/api/mcp",
+        "headers": {
+          "Authorization": "Bearer YOUR_MCP_API_KEY"
+        }
+      }
+    }
+  }
+}
+```
+
+Notes:
+
+- Initialize with `POST /api/mcp`, then reuse the returned `mcp-session-id` header for follow-up `POST`, optional `GET` SSE, and `DELETE`.
+- This is an MVP shortcut. If we need multi-tenant external MCP access, replace the fixed-tenant env mapping with a hashed `mcp_api_keys` table.
 
 ## First usable customer flow
 
@@ -46,3 +85,4 @@ Then run the bootstrap SQL in `supabase/schema.sql` inside your Supabase project
 - Persistence now runs through Supabase so the MVP can validate with real user accounts and tenant isolation.
 - Currency is fixed to USD for now.
 - AI ingestion and assistant workflows should write into the same subscription shape before new tables or services are introduced.
+- MCP auth is env-based and single-tenant for speed. That is good enough to validate external agent workflows, but it is not the final multi-tenant credential model.
